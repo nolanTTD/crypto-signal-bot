@@ -32,3 +32,10 @@ class ServiceTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join()
+
+    def test_diagnostics_never_echo_exception_url(self):
+        from service import safe_error
+        result=safe_error(RuntimeError('https://host?api-key=SECRET'),'collection')
+        self.assertNotIn('SECRET',str(result))
+        result=safe_error(RuntimeError('Helius HTTP 429; request URL redacted'),'collection')
+        self.assertEqual(result['code'],'HELIUS_HTTP_429')

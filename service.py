@@ -3,12 +3,15 @@ import hmac
 import json
 import os
 import signal
+import re
+import shutil
 import sqlite3
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from helius_feed import collect
 from discovery import discover, screen, setup
+from forward_paper import cycle as paper_cycle, summary as paper_summary
 
 STOP = threading.Event()
 STATE = {'mode': 'research-only', 'live_execution': False, 'collection': 'waiting',
@@ -35,7 +38,26 @@ def snapshot():
     with LOCK:
         result = dict(STATE)
     result['missing_configuration'], _ = prerequisites()
-    result['paper_strategy_loop'] = 'not implemented'
+    result['paper_strategy_loop'] = 'enabled' if os.environ.get('PAPER_ENABLED') == 'true' else 'disabled'
+    return result
+
+
+def safe_error(exc, stage):
+    code = type(exc).__name__
+    if isinstance(exc, sqlite3.Error):
+        code = getattr(exc, 'sqlite_errorname', 'SQLITE_ERROR')
+    elif isinstance(exc, RuntimeError):
+        match = re.match(r'^Helius HTTP ([0-9]{3});', str(exc))
+        if match:
+            code = 'HELIUS_HTTP_' + match[1]
+        elif str(exc) == 'LOW_STORAGE':
+            code = 'LOW_STORAGE'
+    result = {'stage':stage, 'code':code}
+    try:
+        disk = shutil.disk_usage('/var/data')
+        result.update(disk_free_bytes=disk.free, disk_total_bytes=disk.total)
+    except OSError:
+        pass
     return result
 
 
@@ -45,42 +67,84 @@ def loop():
         with LOCK:
             STATE['collection'] = 'waiting_for_configuration' if missing else 'collecting'
         if not missing:
+            stage = 'database_open'
             try:
                 count = 0
                 gaps = False
+                wallet_errors = []
+                successful_wallets = 0
+                if shutil.disk_usage('/var/data').free < 32*1024*1024:
+                    raise RuntimeError('LOW_STORAGE')
                 with sqlite3.connect('/var/data/research.sqlite3', timeout=30) as db:
+                    stage = 'database_setup'
                     setup(db)
                     if not wallets:
+                        stage = 'discovery'
                         wallets = discover(db, os.environ['HELIUS_API_KEY'])
                     for wallet in wallets:
                         if STOP.is_set():
                             break
-                        r = collect(db, wallet, os.environ['HELIUS_API_KEY'], max_pages=1)
-                        count += r['new_transactions']
-                        gaps = gaps or not r['caught_up']
+                        stage = 'wallet_collection'
+                        try:
+                            r = collect(db, wallet, os.environ['HELIUS_API_KEY'], max_pages=1)
+                            count += r['new_transactions']
+                            gaps = gaps or not r['caught_up']
+                            successful_wallets += 1
+                        except Exception as exc:
+                            wallet_errors.append(safe_error(exc,stage))
+                    stage = 'wallet_screening'
                     reports = screen(db, wallets)
                     persisted = db.execute('SELECT COUNT(*) FROM raw_helius').fetchone()[0] if wallets else 0
                     pending_scans = db.execute('SELECT COUNT(*) FROM helius_sweep').fetchone()[0] if wallets else 0
                     meta = dict(db.execute('SELECT key,value FROM discovery_meta')) if os.environ.get('DISCOVERY_ENABLED') == 'true' else {}
                 with LOCK:
-                    STATE.update(collection=(('discovery_error' if int(meta.get('seed_request_errors', 0)) else 'no_candidates') if not wallets else ('history_gap' if gaps else 'caught_up')),
-                                 last_success=time.time() if wallets else STATE.get('last_success'),
+                    STATE.update(collection=('partial_error' if wallet_errors else (('discovery_error' if int(meta.get('seed_request_errors', 0)) else 'no_candidates') if not wallets else ('history_gap' if gaps else 'caught_up'))),
+                                 last_success=time.time() if successful_wallets else STATE.get('last_success'),
                                  last_error='Discovery requests failed' if int(meta.get('seed_request_errors',0)) else None)
                     STATE['new_transactions'] += count
                     STATE['wallet_reports'] = reports
+                    STATE['wallet_errors'] = wallet_errors
                     STATE['persisted_transactions'] = persisted
                     STATE['pending_gap_scans'] = pending_scans
                     STATE['discovery'] = meta
                 print(json.dumps({'event':'research_cycle', 'wallet_count':len(wallets),
                                   'new_transactions':count, 'history_gap':gaps,
-                                  'qualified_wallets':0, 'decoded_swaps':sum(r['decoded_swaps'] for r in reports),
+                                  'qualified_wallets':0, 'wallet_errors':wallet_errors, 'decoded_swaps':sum(r['decoded_swaps'] for r in reports),
                                   'persisted_transactions':persisted, 'pending_gap_scans':pending_scans}), flush=True)
-            except Exception:
+            except Exception as exc:
                 # Third-party and database exceptions may contain URLs or data.
                 with LOCK:
-                    STATE.update(collection='error', last_error='Collection failed; sensitive details suppressed')
-                print('Research cycle failed; sensitive details suppressed', flush=True)
+                    STATE.update(collection='error', last_error=safe_error(exc,stage))
+                print(json.dumps({'event':'research_error', **safe_error(exc,stage)}), flush=True)
         STOP.wait(3600)
+
+
+def paper_loop():
+    while not STOP.is_set():
+        if os.environ.get('PAPER_ENABLED') == 'true' and os.path.ismount('/var/data'):
+            try:
+                with LOCK:
+                    healthy = (STATE.get('collection') == 'caught_up'
+                               and time.time()-(STATE.get('last_success') or 0)<7200)
+                with sqlite3.connect('file:/var/data/research.sqlite3?mode=ro', uri=True,
+                                     timeout=30) as raw:
+                    with sqlite3.connect('/var/data/forward_paper.sqlite3',timeout=30) as paper:
+                        result = paper_cycle(raw,paper,feed_ok=healthy)
+                        report = paper_summary(paper)
+                with LOCK:
+                    STATE['paper'] = report
+                    STATE['paper_error'] = None
+                print(json.dumps({'event':'paper_cycle', 'state':result['state'],
+                                  'fills_added':result['fills_added'],
+                                  'simulated_fills':report['simulated_fills'],
+                                  'equity_usd':report['equity_usd'],
+                                  'live_execution':False}),flush=True)
+            except Exception as exc:
+                error = safe_error(exc,'paper_cycle')
+                with LOCK:
+                    STATE['paper_error'] = error
+                print(json.dumps({'event':'paper_error', **error}),flush=True)
+        STOP.wait(60)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -114,6 +178,8 @@ def main():
     server = ThreadingHTTPServer(('0.0.0.0', int(os.environ.get('PORT', '10000'))), Handler)
     worker = threading.Thread(target=loop, daemon=True)
     worker.start()
+    paper_worker = threading.Thread(target=paper_loop, daemon=True)
+    paper_worker.start()
     def terminate(*_):
         STOP.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
@@ -125,6 +191,7 @@ def main():
     finally:
         STOP.set()
         worker.join(timeout=20)
+        paper_worker.join(timeout=5)
         server.server_close()
 
 

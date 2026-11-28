@@ -130,3 +130,13 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(report['matched_sell_fills'],0)
         self.assertIn('unknown_cost_basis',report['qualification_blocks'])
         db.close()
+
+    def test_malformed_provider_objects_fail_closed(self):
+        a=tx();a['nativeTransfers']=None
+        b=tx();b['events']=[]
+        c=tx();c['events']={'swap':{'nativeInput':[],'tokenOutputs':[None]}}
+        for row in [None,[],a,b,c]:
+            fill,reason=decode(row,W)
+            if fill is not None:
+                self.assertEqual(row,b)
+            else:self.assertIsInstance(reason,str)

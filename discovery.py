@@ -150,7 +150,7 @@ def event_legs(swap, wallet):
     return legs
 
 
-def decode(tx, wallet):
+def _decode(tx, wallet):
     if tx.get('type') != 'SWAP' or tx.get('transactionError'):
         return None, 'not_successful_swap'
     if tx.get('feePayer') != wallet:
@@ -185,14 +185,27 @@ def decode(tx, wallet):
         return None, 'malformed_or_unowned_swap_event'
 
 
+def decode(tx, wallet):
+    # One malformed provider item must not stop every wallet's research cycle.
+    try:
+        if not isinstance(tx,dict):
+            return None, 'malformed_transaction'
+        return _decode(tx,wallet)
+    except (AttributeError, TypeError, KeyError, ValueError, ArithmeticError):
+        return None, 'malformed_transaction'
+
+
 def screen(db, wallets):
     """Describe observed samples; never approve a wallet for live copying."""
     reports = []
     for wallet in wallets:
         fills, skips = [], Counter()
         for r in db.execute('SELECT payload FROM raw_helius WHERE wallet=?', (wallet,)):
-            tx = json.loads(r[0])
-            fill, reason = decode(tx, wallet)
+            try:
+                tx = json.loads(r[0])
+                fill, reason = decode(tx, wallet)
+            except (TypeError, ValueError):
+                fill, reason = None, 'malformed_stored_json'
             if fill:
                 fills.append(fill)
             else:

@@ -92,7 +92,7 @@ live limits. Consensus uses a preselected address roster, not verified owners.
 - Broaden discovery to verified liquidity pools and screen infrastructure/bot activity.
 - Complete inventory histories, robust trade decoding and independent-owner detection.
 - Map contracts to currently available Crypto.com tokens and liquidity constraints.
-- Connect forward paper signals, entries/exits, mark-to-market, drawdowns and benchmarks.
+- Deploy and validate the prepared forward paper engine; add comparative benchmarks.
 - Test new-data performance after realistic execution costs and adverse scenarios.
 - Separately review and approve a live mandate only if supported by results.
 
@@ -130,3 +130,41 @@ repeatedly fetching the newest page. Advancing the completed head is atomic with
 page storage. No extra requests or paid-plan changes are introduced. Catch-up
 can still take time and busy wallets can still outrun the budget; pending scans
 and incomplete coverage remain blockers to using a wallet as a signal.
+
+
+## Forward paper experiment (prepared; deployment pending)
+
+Enable explicitly with `PAPER_ENABLED=true` after deploying this revision.
+This never calls a live order API. No Crypto.com trading key is needed.
+The existing persistent disk holds a separate `forward_paper.sqlite3` ledger.
+First activation skips every existing research row, then checks new rows and
+public Coinbase SOL/USD reference prices once per minute. Collection still runs
+hourly within the existing request budget; this is not instant wallet following.
+
+Only freshly decoded SOL/USDC buys and sells are eligible (transaction age at
+most five minutes, after activation). Other tokens, old history, duplicate
+signals, invalid prices, wide spreads, and unhealthy or incomplete collection
+are rejected. With busy wallets and the current collection budget, the experiment
+may produce no fills. There is no promise of profitability or qualified wallets:
+these are experimental candidate-wallet signals and independent reference prices,
+not Crypto.com execution or evidence that the wallet is profitable.
+
+Simulation rules: $1,000 starting cash, $50 all-in entries, one SOL position,
+0.6% fee and 0.1% adverse slippage on each side. A matching source-wallet sell,
+5% price stop, 8% price target or 24-hour hold closes the position. Entries halt
+at equity of $950 or less. Exits still run if collection fails, provided quotes
+are valid; outages can delay exits. No leverage or shorts. Costs are assumptions,
+not verified Crypto.com quotes. USDC signals map to a USD reference experiment.
+
+Authenticated `/status` reports activation, last tick, cash, liquidation equity,
+fill count, open position count and decision reasons. Public `/health` only
+confirms the process is running. Diagnostics identify stage and sanitized error
+codes plus disk space; they do not print provider URLs or credentials. A low-disk
+guard stops collection below 32 MiB free without deleting retained evidence.
+Individual wallet failures are isolated; malformed transactions fail closed.
+The hosted collection failure cause remains unconfirmed until diagnostics run.
+
+Validation: `python -m unittest discover -s tests -q`. Fixture-based tests cover
+forward activation, fees, duplicate prevention, restart recovery, stale quotes,
+source-wallet ownership, malformed data and exits during feed failure. Fixture
+results are software checks, not market performance.
