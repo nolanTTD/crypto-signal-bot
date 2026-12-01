@@ -133,3 +133,12 @@ class RecentTests(unittest.TestCase):
               recent_only=True,feed_ok=False)
         self.assertEqual(summary(self.paper)['open_positions'],0)
         self.assertEqual(summary(self.paper)['simulated_fills'],2)
+
+    def test_startup_before_queue_exists_waits_and_still_checks_exits(self):
+        self.poll([tx('a')]);self.poll([tx('b',1010),tx('a')])
+        cycle(self.raw,self.paper,self.q,1010,recent_only=True)
+        empty=sqlite3.connect(':memory:')
+        try:
+            cycle(empty,self.paper,lambda _:dict(bid=90,ask=90.1,at=1011),1011,recent_only=True)
+            self.assertEqual(summary(self.paper)['open_positions'],0)
+        finally:empty.close()

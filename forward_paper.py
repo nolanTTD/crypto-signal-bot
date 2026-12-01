@@ -65,7 +65,8 @@ def cycle(raw, paper, quote_fn=ticker, now=None, feed_ok=True, recent_only=False
     setup(paper)
     source='recent_signals' if recent_only else 'raw_helius'
     cursor_key='recent_cursor' if recent_only else 'cursor'
-    last=raw.execute('SELECT COALESCE(MAX(rowid),0) FROM '+source).fetchone()[0]
+    source_ready=bool(raw.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(source,)).fetchone())
+    last=raw.execute('SELECT COALESCE(MAX(rowid),0) FROM '+source).fetchone()[0] if source_ready else 0
     if meta(paper,'activated') is None:
         with paper:
             put(paper,'activated',now)
@@ -79,7 +80,7 @@ def cycle(raw, paper, quote_fn=ticker, now=None, feed_ok=True, recent_only=False
             put(paper,cursor_key,last)
     cursor=int(meta(paper,cursor_key))
     rows=raw.execute('SELECT rowid,wallet,signature,observed,payload FROM '+source+
-                     ' WHERE rowid>? ORDER BY rowid LIMIT 1000',(cursor,)).fetchall()
+                     ' WHERE rowid>? ORDER BY rowid LIMIT 1000',(cursor,)).fetchall() if source_ready else []
     added=0
     with paper:
         paper.execute('BEGIN IMMEDIATE')
