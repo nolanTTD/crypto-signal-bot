@@ -54,7 +54,7 @@ def close_position(db, position, bid, now, reason, fill_id):
     put(db,'cash',cash)
 
 
-def cycle(raw, paper, quote_fn=ticker, now=None, feed_ok=True):
+def cycle(raw, paper, quote_fn=ticker, now=None, feed_ok=True, recent_only=False):
     """One research tick. Historical rows never become forward trades.
 
     Experimental source-wallet signals only; candidate wallets are not qualified
@@ -63,18 +63,23 @@ def cycle(raw, paper, quote_fn=ticker, now=None, feed_ok=True):
     """
     now=time.time() if now is None else now
     setup(paper)
-    last=raw.execute('SELECT COALESCE(MAX(rowid),0) FROM raw_helius').fetchone()[0]
+    source='recent_signals' if recent_only else 'raw_helius'
+    cursor_key='recent_cursor' if recent_only else 'cursor'
+    last=raw.execute('SELECT COALESCE(MAX(rowid),0) FROM '+source).fetchone()[0]
     if meta(paper,'activated') is None:
         with paper:
             put(paper,'activated',now)
-            put(paper,'cursor',last)
+            put(paper,cursor_key,last)
         return {'state':'activated_waiting_for_new_signals','fills_added':0}
     # Do not consume any signal when reference quotes are unavailable or invalid.
     q=quote_fn('SOL')
     bid,ask=valid_quote(q,now)
-    cursor=int(meta(paper,'cursor'))
-    rows=raw.execute('SELECT rowid,wallet,signature,observed,payload FROM raw_helius '
-                     'WHERE rowid>? ORDER BY rowid LIMIT 1000',(cursor,)).fetchall()
+    if meta(paper,cursor_key) is None:
+        with paper:
+            put(paper,cursor_key,last)
+    cursor=int(meta(paper,cursor_key))
+    rows=raw.execute('SELECT rowid,wallet,signature,observed,payload FROM '+source+
+                     ' WHERE rowid>? ORDER BY rowid LIMIT 1000',(cursor,)).fetchall()
     added=0
     with paper:
         paper.execute('BEGIN IMMEDIATE')
@@ -89,7 +94,7 @@ def cycle(raw, paper, quote_fn=ticker, now=None, feed_ok=True):
         for rowid,wallet,signature,observed,payload in rows:
             signal_id=wallet+':'+signature
             if paper.execute('SELECT 1 FROM forward_signals WHERE id=?',(signal_id,)).fetchone():
-                put(paper,'cursor',rowid)
+                put(paper,cursor_key,rowid)
                 continue
             try:
                 fill,reason=decode(json.loads(payload),wallet)
@@ -132,7 +137,7 @@ def cycle(raw, paper, quote_fn=ticker, now=None, feed_ok=True):
                     else:
                         reason='no_matching_owned_position'
             paper.execute('INSERT INTO forward_signals VALUES (?,?,?)',(signal_id,now,reason or 'rejected'))
-            put(paper,'cursor',rowid)
+            put(paper,cursor_key,rowid)
         cash=float(meta(paper,'cash'))
         position=paper.execute('SELECT quantity,entry,opened,source_wallet FROM forward_position').fetchone()
         equity=cash+(position[0]*bid*(1-SLIPPAGE)*(1-FEE) if position else 0)

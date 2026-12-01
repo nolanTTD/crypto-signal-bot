@@ -168,3 +168,37 @@ Validation: `python -m unittest discover -s tests -q`. Fixture-based tests cover
 forward activation, fees, duplicate prevention, restart recovery, stale quotes,
 source-wallet ownership, malformed data and exits during feed failure. Fixture
 results are software checks, not market performance.
+
+
+## Recent coverage collector repair
+
+The hourly research worker now reserves at most five provider calls durably per
+UTC hour, even across restarts. Up to four calls refresh least-recently-checked
+wallet heads; one resumes a rotating legacy history gap. When no legacy gap
+exists, all five calls refresh heads. This preserves the prior hourly request
+budget; existing daily discovery calls are unchanged. It does not provide
+instant following, and busy wallets can still exceed a 100-row recent window.
+
+Each recent lane establishes its own baseline without editing legacy history
+checkpoints. Only a later newest-page response containing the prior recent head
+can produce signal evidence. Non-overlap, errors and initial snapshots produce
+no signals. Non-overlap re-anchors for subsequent windows and increments a
+persistent missed-window counter; that missing period is never called complete.
+No previous research rows become paper signals. Proven rows enter a separate
+`recent_signals` queue atomically, oldest first within each provider page.
+
+The paper loop consumes that queue, preserving its ledger, activation time,
+position limits, SOL/USDC allowlist, five-minute maximum signal age and quote
+checks. It no longer requires every wallet's historical sweep to finish. A
+proved recent window can supply experimental paper signals while other wallets
+or older history remain incomplete. Such coverage is not full history or wallet
+profitability qualification. Source signals from unproven pages never reach
+this queue; stop/target/time exits remain independent of feed health.
+
+`research_cycle` now reports recent checks, latest transaction timestamps,
+covered recent wallet counts, reserved request counts and retained history gaps.
+An inactive wallet's old latest transaction timestamp alone does not mean a
+failed poll. `paper_cycle` identifies its proof source and decision counts.
+Prior sections requiring global history catch-up describe the superseded gate.
+Deploying this update starts new recent baselines; it may still make no trades
+if no fresh eligible signal arrives at the deliberately limited polling rate.
