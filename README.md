@@ -1,6 +1,6 @@
 # Crypto Signal Research
 
-**Read-only discovery and screening service; live trading is not implemented.**
+**Wallet research and forward paper experiments; live trading is not implemented.**
 The Render service is deployed with persistent storage. Its current readiness and
 actual counts must be checked using authenticated `/status`; process health alone
 is not evidence that collection or strategy research is succeeding.
@@ -19,14 +19,14 @@ python bot.py rank
 python service.py
 ```
 
-The manual paper ledger and public quote command are separate from the hosted
-collector. Coinbase bid/ask is public reference data, not Crypto.com executable
-pricing. No autonomous paper strategy loop has been connected yet.
+The manual paper ledger is separate from the hosted wallet-following and market
+paper experiments described below. Coinbase bid/ask is public reference data,
+not Crypto.com executable pricing.
 
 ## Hosted configuration
 
 Start: `python service.py`. Build: `python -m unittest discover -s tests -v`.
-One paid Render instance, with a 1 GB disk mounted at `/var/data`.
+One paid Render instance, with a 2 GB disk mounted at `/var/data`.
 
 Set directly in Render Environment settings:
 - `HELIUS_API_KEY`: private Helius credential. Never paste it into chat or Git.
@@ -92,7 +92,7 @@ live limits. Consensus uses a preselected address roster, not verified owners.
 - Broaden discovery to verified liquidity pools and screen infrastructure/bot activity.
 - Complete inventory histories, robust trade decoding and independent-owner detection.
 - Map contracts to currently available Crypto.com tokens and liquidity constraints.
-- Deploy and validate the prepared forward paper engine; add comparative benchmarks.
+- Accumulate and evaluate forward paper results against the separate benchmarks.
 - Test new-data performance after realistic execution costs and adverse scenarios.
 - Separately review and approve a live mandate only if supported by results.
 
@@ -132,9 +132,9 @@ can still take time and busy wallets can still outrun the budget; pending scans
 and incomplete coverage remain blockers to using a wallet as a signal.
 
 
-## Forward paper experiment (prepared; deployment pending)
+## Forward wallet paper experiment
 
-Enable explicitly with `PAPER_ENABLED=true` after deploying this revision.
+Enabled on the hosted service with `PAPER_ENABLED=true`.
 This never calls a live order API. No Crypto.com trading key is needed.
 The existing persistent disk holds a separate `forward_paper.sqlite3` ledger.
 First activation skips every existing research row, then checks new rows and
@@ -202,3 +202,42 @@ failed poll. `paper_cycle` identifies its proof source and decision counts.
 Prior sections requiring global history catch-up describe the superseded gate.
 Deploying this update starts new recent baselines; it may still make no trades
 if no fresh eligible signal arrives at the deliberately limited polling rate.
+
+## Independent market paper comparison (December 3, v1)
+
+With `PAPER_ENABLED=true`, a separate one-minute worker records public Coinbase
+SOL/USD bid/ask quotes and runs two price-only strategies. This does not replace
+the wallet experiment or qualify its wallets. No exchange account or trading key
+is used. The existing wallet ledger remains intact; this comparison persists in
+`/var/data/market_paper.sqlite3` on the existing disk, with no plan upgrade.
+
+Each strategy starts with its own $1,000 **virtual** cash, $50 all-in entries,
+one SOL position, 0.6% fee and 0.1% adverse slippage each side. Those cost assumptions
+match the wallet test. Buys use the current ask plus slippage, sells use current
+bid minus slippage; equity includes estimated exit costs. A 5% price stop, 8%
+price target or 24-hour maximum hold closes a position. Entries stop at $950
+equity and require a 30-minute cooldown after closing. No leverage or shorts.
+
+Rules are fixed before forward activation, not optimized against recent prices:
+
+- `momentum_v1`: price exceeds every prior sample in the 30-minute window by at
+  least 0.1%, with at least a 0.5% rise over ten observations (about ten minutes).
+- `dip_recovery_v1`: the prior ten-observation low is at least 1.5% below the
+  prior 30-observation average; current price rebounds at least 0.3% from that
+  low while still below that average.
+
+Both need 31 forward samples spanning at least 30 minutes, without sample gaps
+over 150 seconds. No historical replay or forced opening trade. An outage resets
+entry warmup; risk exits still run on the next valid quote. Quotes must advance,
+be at most 30 seconds old, and have at most 1% spread. Duplicate minute buckets
+cannot trade again after a restart. Outages and one-minute polling can delay
+fills and exits; this is not a tick-level or guaranteed stop execution model.
+
+`market_paper_cycle` and protected `/status` report per-strategy fills, closed
+round trips, cash, liquidation equity, realized/net PnL, actual simulated fees,
+maximum observed drawdown and last decision. Quote time and continuous warmup
+samples distinguish readiness from a running loop. Error logs are sanitized.
+Performance remains unproven until forward observations accumulate. Separate
+cash and fee-adjusted buy-and-hold benchmarks start on the first valid quote;
+the buy-and-hold benchmark is fully invested, unlike the small strategy position.
+Public Coinbase references and assumed costs do not establish Crypto.com fills.

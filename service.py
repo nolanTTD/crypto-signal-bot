@@ -13,6 +13,7 @@ from helius_feed import collect
 from recent_feed import collect_recent, plan, setup as recent_setup
 from discovery import discover, screen, setup
 from forward_paper import cycle as paper_cycle, summary as paper_summary
+from market_paper import cycle as market_paper_cycle
 
 STOP = threading.Event()
 STATE = {'mode': 'research-only', 'live_execution': False, 'collection': 'waiting',
@@ -162,6 +163,25 @@ def paper_loop():
         STOP.wait(60)
 
 
+def market_paper_loop():
+    # Separate ledger and failure boundary from wallet research and paper fills.
+    while not STOP.is_set():
+        if os.environ.get('PAPER_ENABLED') == 'true' and os.path.ismount('/var/data'):
+            try:
+                with sqlite3.connect('/var/data/market_paper.sqlite3',timeout=30) as db:
+                    report = market_paper_cycle(db)
+                with LOCK:
+                    STATE['market_paper'] = report
+                    STATE['market_paper_error'] = None
+                print(json.dumps({'event':'market_paper_cycle',**report}),flush=True)
+            except Exception as exc:
+                error = safe_error(exc,'market_paper_cycle')
+                with LOCK:
+                    STATE['market_paper_error'] = error
+                print(json.dumps({'event':'market_paper_error',**error}),flush=True)
+        STOP.wait(60)
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ('/', '/health'):
@@ -195,6 +215,8 @@ def main():
     worker.start()
     paper_worker = threading.Thread(target=paper_loop, daemon=True)
     paper_worker.start()
+    market_worker = threading.Thread(target=market_paper_loop, daemon=True)
+    market_worker.start()
     def terminate(*_):
         STOP.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
@@ -207,6 +229,7 @@ def main():
         STOP.set()
         worker.join(timeout=20)
         paper_worker.join(timeout=5)
+        market_worker.join(timeout=5)
         server.server_close()
 
 
