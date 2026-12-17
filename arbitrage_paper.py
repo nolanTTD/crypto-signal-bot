@@ -80,9 +80,9 @@ def _validate_quote(q, now):
     bid, ask = _positive(q['bid'], 'bid'), _positive(q['ask'], 'ask')
     at = float(q['at'])
     if not math.isfinite(at) or at > now or now-at > MAX_QUOTE_AGE:
-        raise ValueError('Stale or future quote')
+        raise ValueError('stale_or_future_quote')
     if bid > ask or (ask-bid)/ask > MAX_SPREAD:
-        raise ValueError('Crossed or wide quote')
+        raise ValueError('crossed_or_wide_quote')
     return {'bid': bid, 'ask': ask, 'at': at, 'source': q.get('source', 'fixture')}
 
 
@@ -172,7 +172,22 @@ def cycle(db, quote_fn=public_quotes, now=None):
     # latency cannot make a fresh exchange timestamp look like it is in the
     # future. Fixture callers may still provide an explicit deterministic now.
     now = time.time() if now is None else now
-    quotes = {venue: _validate_quote(raw[venue], now) for venue in VENUES}
+    try:
+        quotes = {venue: _validate_quote(raw[venue], now) for venue in VENUES}
+    except (KeyError, TypeError, ValueError) as exc:
+        # Stale or wide public data is an expected paper blocker, not a worker
+        # crash. Keep it visible in the ledger and let the next cycle retry.
+        code = str(exc).strip("'") or 'malformed_quote'
+        with db:
+            db.execute('INSERT OR REPLACE INTO arb_meta VALUES (?,?)',
+                       ('last_cycle', now))
+            db.execute('INSERT OR REPLACE INTO arb_meta VALUES (?,?)',
+                       ('last_decision', 'invalid_quote'))
+            db.execute('INSERT OR REPLACE INTO arb_meta VALUES (?,?)',
+                       ('last_quote_error', code))
+        return {'state':'waiting_for_valid_quotes','trades_added':0,
+                **summary(db, now),'last_decision':'invalid_quote',
+                'decision_details':{'quote_error':code}}
     with db:
         _seed(db, quotes)
         for venue, q in quotes.items():
@@ -239,4 +254,5 @@ def summary(db, now=None):
             'realized_pnl_usd':pnl,'observed_drawdown_pct':max(
                 [a['max_drawdown'] for a in accounts.values()] or [0])*100,
             'accounts':list(accounts.values()),'last_decision':meta.get('last_decision'),
+            'last_quote_error':meta.get('last_quote_error'),
             'unresolved_errors':[]}

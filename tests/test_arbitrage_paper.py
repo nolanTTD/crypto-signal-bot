@@ -43,10 +43,10 @@ class ArbitragePaperTests(unittest.TestCase):
         self.assertIn(summary(self.db)['last_decision'], ('inventory_or_cash_block', 'cooldown'))
 
     def test_stale_or_wide_quote_rejected(self):
-        with self.assertRaises(ValueError):
-            cycle(self.db, self.quote_fn(at=self.now-31), self.now)
-        with self.assertRaises(ValueError):
-            cycle(self.db, self.quote_fn(coinbase=(90, 101)), self.now)
+        stale = cycle(self.db, self.quote_fn(at=self.now-31), self.now)
+        self.assertEqual(stale['state'], 'waiting_for_valid_quotes')
+        wide = cycle(self.db, self.quote_fn(coinbase=(90, 101)), self.now+1)
+        self.assertEqual(wide['state'], 'waiting_for_valid_quotes')
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM arb_quotes').fetchone()[0], 0)
 
     def test_restart_preserves_ledger(self):
