@@ -14,6 +14,7 @@ from recent_feed import collect_recent, plan, setup as recent_setup
 from discovery import discover, screen, setup
 from forward_paper import cycle as paper_cycle, summary as paper_summary
 from market_paper import cycle as market_paper_cycle
+from arbitrage_paper import cycle as arbitrage_paper_cycle
 
 STOP = threading.Event()
 STATE = {'mode': 'research-only', 'live_execution': False, 'collection': 'waiting',
@@ -41,6 +42,9 @@ def snapshot():
         result = dict(STATE)
     result['missing_configuration'], _ = prerequisites()
     result['paper_strategy_loop'] = 'enabled' if os.environ.get('PAPER_ENABLED') == 'true' else 'disabled'
+    result['arbitrage_paper_loop'] = ('enabled' if os.environ.get('PAPER_ENABLED') == 'true'
+                                      and os.environ.get('ARBITRAGE_PAPER_ENABLED', 'true') == 'true'
+                                      else 'disabled')
     return result
 
 
@@ -182,6 +186,27 @@ def market_paper_loop():
         STOP.wait(60)
 
 
+def arbitrage_paper_loop():
+    # Independent ledger and failure boundary. Public quotes only; no order API.
+    while not STOP.is_set():
+        if (os.environ.get('PAPER_ENABLED') == 'true'
+                and os.environ.get('ARBITRAGE_PAPER_ENABLED', 'true') == 'true'
+                and os.path.ismount('/var/data')):
+            try:
+                with sqlite3.connect('/var/data/arbitrage_paper.sqlite3', timeout=30) as db:
+                    report = arbitrage_paper_cycle(db)
+                with LOCK:
+                    STATE['arbitrage_paper'] = report
+                    STATE['arbitrage_paper_error'] = None
+                print(json.dumps({'event': 'arbitrage_paper_cycle', **report}), flush=True)
+            except Exception as exc:
+                error = safe_error(exc, 'arbitrage_paper_cycle')
+                with LOCK:
+                    STATE['arbitrage_paper_error'] = error
+                print(json.dumps({'event': 'arbitrage_paper_error', **error}), flush=True)
+        STOP.wait(60)
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ('/', '/health'):
@@ -217,6 +242,8 @@ def main():
     paper_worker.start()
     market_worker = threading.Thread(target=market_paper_loop, daemon=True)
     market_worker.start()
+    arbitrage_worker = threading.Thread(target=arbitrage_paper_loop, daemon=True)
+    arbitrage_worker.start()
     def terminate(*_):
         STOP.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
@@ -230,6 +257,7 @@ def main():
         worker.join(timeout=20)
         paper_worker.join(timeout=5)
         market_worker.join(timeout=5)
+        arbitrage_worker.join(timeout=5)
         server.server_close()
 
 

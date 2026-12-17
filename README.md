@@ -241,3 +241,37 @@ Performance remains unproven until forward observations accumulate. Separate
 cash and fee-adjusted buy-and-hold benchmarks start on the first valid quote;
 the buy-and-hold benchmark is fully invested, unlike the small strategy position.
 Public Coinbase references and assumed costs do not establish Crypto.com fills.
+
+
+## Cross-venue spot-arbitrage paper experiment (v1)
+
+The arbitrage worker is a separate paper-only ledger at
+`/var/data/arbitrage_paper.sqlite3`. It reads public top-of-book data for
+`SOL-USDT` on Coinbase and `SOL_USDT` on Crypto.com Exchange. Crypto.com’s
+public book endpoint exposes bids and asks; neither venue account access, API
+keys, transfers, or order endpoints are used. USD and USDT are normalized only
+as a paper accounting unit; this is not a claim that they can be exchanged at
+par in production.
+
+The simulator pre-positions half of the $1,000 virtual capital as quote cash
+and half as SOL inventory at each venue. A trade requires buying the cheaper
+ask and selling the more expensive bid at the same cycle, with enough cash and
+inventory already on the corresponding venues. It never shorts, borrows,
+transfers between venues, or forces a first trade. Each completed pair counts
+as two simulated fills and one closed round trip; depleted inventory is
+reported as a blocker rather than silently rebalancing.
+
+The frozen v1 assumptions are $50 maximum notional, 0.6% fee per leg, 0.1%
+adverse slippage per leg, a 0.25% minimum net edge after those costs, 30-second
+quote age, at most 1% top-of-book spread, and a 30-second cooldown. These are
+research assumptions, not the user’s Crypto.com fee schedule. A running worker
+is software health only: `arb_signal` and an actual two-leg ledger row are
+required before calling anything a simulated fill. A positive paper result
+would still not prove transfer speed, order-book depth, execution priority,
+withdrawal availability, tax treatment, or live profitability.
+
+`arbitrage_paper_cycle` reports both quote ages, the last decision, simulated
+fills, closed round trips, fees, equity change from the separate $1,000 account,
+drawdown, venue balances, and unresolved errors. The prior wallet-following
+and momentum/dip ledgers remain separate controls; their results are not
+combined with arbitrage.
